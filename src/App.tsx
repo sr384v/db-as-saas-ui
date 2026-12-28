@@ -1,0 +1,712 @@
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import type Keycloak from "keycloak-js";
+import { apiRequest, ApiError } from "./api";
+import "./App.css";
+
+type View = "admin" | "tenant";
+
+interface TenantSummary {
+  id: string;
+  name: string;
+  namespace: string;
+  ownerEmail?: string | null;
+  isActive?: boolean;
+  createdAt?: string;
+}
+
+interface TenantIdentity {
+  tenantId: string;
+  tenantName: string;
+  role: string;
+}
+
+interface DatabaseInstance {
+  instanceId: string;
+  name: string;
+  initialDatabaseName: string;
+  engineVersion: string;
+  size: string;
+  availabilityMode: "HA" | "SINGLE";
+  status: string;
+  credentialsRetrieved: boolean;
+  serviceName: string;
+  createdAt: string;
+}
+
+interface DatabaseInfo {
+  databaseId: string;
+  name: string;
+  status: string;
+}
+
+interface OperationInfo {
+  status: "PENDING" | "RUNNING" | "SUCCEEDED" | "FAILED";
+  errorCode?: string | null;
+  errorMessage?: string | null;
+}
+
+interface CreateInstanceResponse {
+  operationUrl: string;
+  name: string;
+}
+
+interface Credentials {
+  username: string;
+  password: string;
+}
+
+const API_BASE_URL =
+  import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8282";
+
+function messageFromError(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 403) {
+      return "Your Keycloak account is not authorized for this resource. Check your platform-admin role or tenant assignment.";
+    }
+    return error.message;
+  }
+  return error instanceof Error ? error.message : "The request failed.";
+}
+
+function sleep(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
+}
+
+function App({ keycloak }: { keycloak: Keycloak }) {
+  const isPlatformAdmin =
+    keycloak.realmAccess?.roles?.includes("platform-admin") ?? false;
+  const [view, setView] = useState<View>(isPlatformAdmin ? "admin" : "tenant");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const [tenants, setTenants] = useState<TenantSummary[]>([]);
+  const [tenantName, setTenantName] = useState("");
+  const [ownerEmail, setOwnerEmail] = useState("");
+
+  const [tenant, setTenant] = useState<TenantIdentity | null>(null);
+  const [instances, setInstances] = useState<DatabaseInstance[]>([]);
+  const [selectedInstanceId, setSelectedInstanceId] = useState("");
+  const [databases, setDatabases] = useState<DatabaseInfo[]>([]);
+  const [instanceName, setInstanceName] = useState("");
+  const [databaseName, setDatabaseName] = useState("");
+  const [engineVersion, setEngineVersion] = useState("16");
+  const [nodeSize, setNodeSize] = useState("small");
+  const [availabilityMode, setAvailabilityMode] = useState<"HA" | "SINGLE">(
+    "HA",
+  );
+  const [additionalDatabaseName, setAdditionalDatabaseName] = useState("");
+  const [credentials, setCredentials] = useState<Credentials | null>(null);
+
+  const request = useCallback(
+    async <T,>(path: string, init: RequestInit = {}): Promise<T> => {
+      await keycloak.updateToken(30);
+      if (!keycloak.token) {
+        throw new Error("The Keycloak access token is unavailable.");
+      }
+      return apiRequest<T>(API_BASE_URL, keycloak.token, path, init);
+    },
+    [keycloak],
+  );
+
+  const loadTenants = useCallback(async () => {
+    const result = await request<TenantSummary[]>("/v1/admin/tenants");
+    setTenants(result);
+  }, [request]);
+
+  const loadTenantWorkspace = useCallback(async () => {
+    setError("");
+    setCredentials(null);
+    try {
+      const identity = await request<TenantIdentity>("/v1/me");
+      const result = await request<DatabaseInstance[]>("/v1/instances");
+      setTenant(identity);
+      setInstances(result);
+      setSelectedInstanceId((current) =>
+        result.some((instance) => instance.instanceId === current)
+          ? current
+          : (result[0]?.instanceId ?? ""),
+      );
+    } catch (loadError) {
+      setTenant(null);
+      setInstances([]);
+      setSelectedInstanceId("");
+      setError(messageFromError(loadError));
+    }
+  }, [request]);
+
+  useEffect(() => {
+    if (view === "admin" && isPlatformAdmin) {
+      setError("");
+      void loadTenants().catch((loadError: unknown) =>
+        setError(messageFromError(loadError)),
+      );
+    }
+    if (view === "tenant") {
+      void loadTenantWorkspace();
+    }
+  }, [isPlatformAdmin, loadTenantWorkspace, loadTenants, view]);
+
+  useEffect(() => {
+    if (view !== "tenant" || !selectedInstanceId) {
+      setDatabases([]);
+      return;
+    }
+    void request<DatabaseInfo[]>(
+      `/v1/instances/${encodeURIComponent(selectedInstanceId)}/databases`,
+    )
+      .then(setDatabases)
+      .catch((loadError: unknown) => setError(messageFromError(loadError)));
+  }, [request, selectedInstanceId, view]);
+
+  async function createTenant(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const created = await request<TenantSummary>("/v1/admin/tenants", {
+        method: "POST",
+        body: JSON.stringify({ tenantName, ownerEmail }),
+      });
+      setNotice(
+        `Created ${created.name}. The owner can sign in with the verified Keycloak email ${created.ownerEmail ?? ownerEmail}.`,
+      );
+      setTenantName("");
+      setOwnerEmail("");
+      await loadTenants();
+    } catch (createError) {
+      setError(messageFromError(createError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function waitForProvisioning(operationUrl: string) {
+    for (let attempt = 0; attempt < 300; attempt += 1) {
+      const operation = await request<OperationInfo>(operationUrl);
+      if (operation.status === "SUCCEEDED") {
+        return;
+      }
+      if (operation.status === "FAILED") {
+        throw new Error(
+          `Provisioning failed${operation.errorCode ? ` (${operation.errorCode})` : ""}: ${operation.errorMessage ?? "Check API logs."}`,
+        );
+      }
+      await sleep(2000);
+    }
+    throw new Error("Provisioning did not finish within ten minutes.");
+  }
+
+  async function createInstance(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setNotice("");
+    setCredentials(null);
+    try {
+      const created = await request<CreateInstanceResponse>("/v1/instances", {
+        method: "POST",
+        body: JSON.stringify({
+          name: instanceName,
+          databaseName,
+          engineVersion,
+          nodeSize,
+          availabilityMode,
+        }),
+      });
+      setNotice(`Provisioning ${created.name}. Waiting for the operation…`);
+      await waitForProvisioning(created.operationUrl);
+      setNotice(`${created.name} is ready.`);
+      setInstanceName("");
+      await loadTenantWorkspace();
+    } catch (createError) {
+      setError(messageFromError(createError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createDatabase(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedInstanceId) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await request<DatabaseInfo>(
+        `/v1/instances/${encodeURIComponent(selectedInstanceId)}/databases`,
+        {
+          method: "POST",
+          body: JSON.stringify({ name: additionalDatabaseName }),
+        },
+      );
+      setNotice(`Database ${additionalDatabaseName} created.`);
+      setAdditionalDatabaseName("");
+      const result = await request<DatabaseInfo[]>(
+        `/v1/instances/${encodeURIComponent(selectedInstanceId)}/databases`,
+      );
+      setDatabases(result);
+    } catch (createError) {
+      setError(messageFromError(createError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revealCredentials() {
+    if (!selectedInstanceId) return;
+    setBusy(true);
+    setError("");
+    setCredentials(null);
+    try {
+      const result = await request<Credentials>(
+        `/v1/instances/${encodeURIComponent(selectedInstanceId)}/credentials/reveal`,
+        { method: "POST" },
+      );
+      setCredentials(result);
+      setInstances((current) =>
+        current.map((instance) =>
+          instance.instanceId === selectedInstanceId
+            ? { ...instance, credentialsRetrieved: true }
+            : instance,
+        ),
+      );
+    } catch (revealError) {
+      setError(messageFromError(revealError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function logout() {
+    await keycloak.logout({ redirectUri: window.location.origin });
+  }
+
+  const selectedInstance = instances.find(
+    (instance) => instance.instanceId === selectedInstanceId,
+  );
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <a className="brand" href="/" aria-label="DB-as-a-SaaS home">
+          <span className="brand-mark">DB</span>
+          <span>DB-as-a-SaaS</span>
+        </a>
+        <div className="topbar-actions">
+          {isPlatformAdmin && (
+            <nav className="view-switch" aria-label="Workspace">
+              <button
+                className={view === "admin" ? "active" : ""}
+                onClick={() => setView("admin")}
+                type="button"
+              >
+                Platform admin
+              </button>
+              <button
+                className={view === "tenant" ? "active" : ""}
+                onClick={() => setView("tenant")}
+                type="button"
+              >
+                Tenant workspace
+              </button>
+            </nav>
+          )}
+          <span className="user-email">
+            {keycloak.tokenParsed?.email ?? keycloak.tokenParsed?.preferred_username}
+          </span>
+          <button className="button button-quiet" onClick={() => void logout()}>
+            Sign out
+          </button>
+        </div>
+      </header>
+
+      <main className="page">
+        {error && (
+          <div className="message message-error" role="alert">
+            <span>{error}</span>
+            {view === "tenant" && (
+              <button
+                className="button button-quiet"
+                onClick={() => void loadTenantWorkspace()}
+                type="button"
+              >
+                Retry
+              </button>
+            )}
+          </div>
+        )}
+        {notice && (
+          <div className="message message-success" role="status">
+            {notice}
+          </div>
+        )}
+
+        {view === "admin" && isPlatformAdmin ? (
+          <section>
+            <div className="page-heading">
+              <div>
+                <p className="eyebrow">Platform</p>
+                <h1>Tenant administration</h1>
+                <p className="subheading">
+                  Create a tenant and assign its first owner using a verified
+                  Keycloak email.
+                </p>
+              </div>
+            </div>
+
+            <div className="admin-grid">
+              <form className="panel form-panel" onSubmit={createTenant}>
+                <div className="panel-heading">
+                  <div>
+                    <p className="eyebrow">New tenant</p>
+                    <h2>Create a tenant</h2>
+                  </div>
+                </div>
+                <label>
+                  Company or tenant name
+                  <input
+                    autoComplete="organization"
+                    maxLength={100}
+                    onChange={(event) => setTenantName(event.target.value)}
+                    required
+                    value={tenantName}
+                  />
+                </label>
+                <label>
+                  Existing Keycloak user's email
+                  <input
+                    autoComplete="email"
+                    onChange={(event) => setOwnerEmail(event.target.value)}
+                    required
+                    type="email"
+                    value={ownerEmail}
+                  />
+                  <small>
+                    The user must sign in with this verified email to claim
+                    tenant access.
+                  </small>
+                </label>
+                <button className="button button-primary" disabled={busy}>
+                  {busy ? "Creating…" : "Create tenant"}
+                </button>
+              </form>
+
+              <section className="panel">
+                <div className="panel-heading">
+                  <div>
+                    <p className="eyebrow">Directory</p>
+                    <h2>Tenants</h2>
+                  </div>
+                  <button
+                    className="button button-quiet"
+                    disabled={busy}
+                    onClick={() =>
+                      void loadTenants().catch((loadError: unknown) =>
+                        setError(messageFromError(loadError)),
+                      )
+                    }
+                    type="button"
+                  >
+                    Refresh
+                  </button>
+                </div>
+                {tenants.length === 0 ? (
+                  <p className="empty-state">No tenants have been created.</p>
+                ) : (
+                  <div className="tenant-list">
+                    {tenants.map((item) => (
+                      <article className="tenant-row" key={item.id}>
+                        <div>
+                          <strong>{item.name}</strong>
+                          <span>{item.ownerEmail ?? "No owner assigned"}</span>
+                        </div>
+                        <code>{item.namespace}</code>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+          </section>
+        ) : (
+          <section>
+            <div className="page-heading">
+              <div>
+                <p className="eyebrow">Tenant workspace</p>
+                <h1>{tenant?.tenantName ?? "Your databases"}</h1>
+                <p className="subheading">
+                  Provision PostgreSQL instances and manage their logical
+                  databases.
+                </p>
+              </div>
+              {tenant && (
+                <span className="tenant-role">
+                  {tenant.role.replace(/_/g, " ")}
+                </span>
+              )}
+            </div>
+
+            <div className="tenant-grid">
+              <form className="panel form-panel" onSubmit={createInstance}>
+                <div className="panel-heading">
+                  <div>
+                    <p className="eyebrow">Provisioning</p>
+                    <h2>New PostgreSQL instance</h2>
+                  </div>
+                </div>
+                <label>
+                  Instance name
+                  <input
+                    autoComplete="off"
+                    maxLength={63}
+                    onChange={(event) =>
+                      setInstanceName(event.target.value.toLowerCase())
+                    }
+                    pattern="[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+                    placeholder="production"
+                    required
+                    value={instanceName}
+                  />
+                  <small>Lowercase letters, numbers, and hyphens.</small>
+                </label>
+                <div className="form-row">
+                  <label>
+                    PostgreSQL
+                    <select
+                      onChange={(event) => setEngineVersion(event.target.value)}
+                      value={engineVersion}
+                    >
+                      <option value="16">Version 16</option>
+                      <option value="17">Version 17</option>
+                    </select>
+                  </label>
+                  <label>
+                    Pod size
+                    <select
+                      onChange={(event) => setNodeSize(event.target.value)}
+                      value={nodeSize}
+                    >
+                      <option value="small">Small</option>
+                      <option value="medium">Medium</option>
+                      <option value="large">Large</option>
+                    </select>
+                  </label>
+                </div>
+                <label>
+                  Initial database name
+                  <input
+                    autoComplete="off"
+                    maxLength={63}
+                    onChange={(event) => setDatabaseName(event.target.value)}
+                    pattern="[A-Za-z_][A-Za-z0-9_]{0,62}"
+                    placeholder="app_db"
+                    required
+                    value={databaseName}
+                  />
+                </label>
+                <fieldset className="mode-options">
+                  <legend>Availability</legend>
+                  <label className="radio-option">
+                    <input
+                      checked={availabilityMode === "HA"}
+                      name="availability"
+                      onChange={() => setAvailabilityMode("HA")}
+                      type="radio"
+                    />
+                    <span>
+                      <strong>High availability</strong>
+                      <small>Three PostgreSQL pods; requires three eligible nodes.</small>
+                    </span>
+                  </label>
+                  <label className="radio-option">
+                    <input
+                      checked={availabilityMode === "SINGLE"}
+                      name="availability"
+                      onChange={() => setAvailabilityMode("SINGLE")}
+                      type="radio"
+                    />
+                    <span>
+                      <strong>Single instance</strong>
+                      <small>One pod; no replica failover.</small>
+                    </span>
+                  </label>
+                </fieldset>
+                <button
+                  className="button button-primary"
+                  disabled={busy || !tenant}
+                >
+                  {busy ? "Provisioning…" : "Create instance"}
+                </button>
+              </form>
+
+              <section className="panel instance-panel">
+                <div className="panel-heading">
+                  <div>
+                    <p className="eyebrow">Your environment</p>
+                    <h2>PostgreSQL instances</h2>
+                  </div>
+                  <button
+                    className="button button-quiet"
+                    disabled={busy}
+                    onClick={() => void loadTenantWorkspace()}
+                    type="button"
+                  >
+                    Refresh
+                  </button>
+                </div>
+                {instances.length === 0 ? (
+                  <p className="empty-state">
+                    No instances yet. Create one to get started.
+                  </p>
+                ) : (
+                  <div className="instance-list">
+                    {instances.map((instance) => (
+                      <button
+                        className={`instance-row ${instance.instanceId === selectedInstanceId ? "selected" : ""}`}
+                        key={instance.instanceId}
+                        onClick={() => {
+                          setSelectedInstanceId(instance.instanceId);
+                          setCredentials(null);
+                        }}
+                        type="button"
+                      >
+                        <span className="instance-icon">PG</span>
+                        <span className="instance-main">
+                          <strong>{instance.name}</strong>
+                          <small>
+                            PostgreSQL {instance.engineVersion} · {instance.size} ·{" "}
+                            {instance.availabilityMode}
+                          </small>
+                        </span>
+                        <span
+                          className={`status-pill status-${instance.status.toLowerCase()}`}
+                        >
+                          {instance.status}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {selectedInstance && (
+                  <div className="instance-details">
+                    <div className="detail-heading">
+                      <div>
+                        <p className="eyebrow">Selected instance</p>
+                        <h3>{selectedInstance.name}</h3>
+                      </div>
+                      {selectedInstance.status === "AVAILABLE" && (
+                        <button
+                          className="button button-secondary"
+                          disabled={
+                            busy ||
+                            Boolean(credentials) ||
+                            selectedInstance.credentialsRetrieved
+                          }
+                          onClick={() => void revealCredentials()}
+                          type="button"
+                        >
+                          {selectedInstance.credentialsRetrieved
+                            ? "Credentials already revealed"
+                            : credentials
+                              ? "Credentials revealed"
+                              : "Reveal credentials"}
+                        </button>
+                      )}
+                    </div>
+                    <dl className="instance-metadata">
+                      <div>
+                        <dt>Initial database</dt>
+                        <dd>{selectedInstance.initialDatabaseName}</dd>
+                      </div>
+                      <div>
+                        <dt>Service</dt>
+                        <dd>{selectedInstance.serviceName}</dd>
+                      </div>
+                      <div>
+                        <dt>Created</dt>
+                        <dd>{new Date(selectedInstance.createdAt).toLocaleString()}</dd>
+                      </div>
+                    </dl>
+
+                    {credentials && (
+                      <div className="credentials-box" role="status">
+                        <div>
+                          <strong>Save these credentials now</strong>
+                          <p>The API reveals this password only once.</p>
+                        </div>
+                        <button
+                          className="button button-quiet"
+                          onClick={() => setCredentials(null)}
+                          type="button"
+                        >
+                          Hide
+                        </button>
+                        <code>Username: {credentials.username}</code>
+                        <code>Password: {credentials.password}</code>
+                      </div>
+                    )}
+
+                    <div className="database-section">
+                      <div className="detail-heading">
+                        <div>
+                          <p className="eyebrow">Logical databases</p>
+                          <h3>Databases</h3>
+                        </div>
+                      </div>
+                      {selectedInstance.status === "AVAILABLE" && (
+                        <form className="inline-form" onSubmit={createDatabase}>
+                          <input
+                            autoComplete="off"
+                            maxLength={63}
+                            onChange={(event) =>
+                              setAdditionalDatabaseName(event.target.value)
+                            }
+                            pattern="[A-Za-z_][A-Za-z0-9_]{0,62}"
+                            placeholder="reporting_db"
+                            required
+                            value={additionalDatabaseName}
+                          />
+                          <button
+                            className="button button-secondary"
+                            disabled={busy}
+                          >
+                            Add database
+                          </button>
+                        </form>
+                      )}
+                      {databases.length === 0 ? (
+                        <p className="empty-state">No database metadata found.</p>
+                      ) : (
+                        <ul className="database-list">
+                          {databases.map((database) => (
+                            <li key={database.databaseId}>
+                              <span>{database.name}</span>
+                              <span
+                                className={`status-pill status-${database.status.toLowerCase()}`}
+                              >
+                                {database.status}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </section>
+            </div>
+          </section>
+        )}
+      </main>
+      <footer className="footer">
+        <span>DB-as-a-SaaS</span>
+        <span>Database provisioning is managed by your platform operator.</span>
+      </footer>
+    </div>
+  );
+}
+
+export default App;

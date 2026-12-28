@@ -1,0 +1,61 @@
+{
+  "realm": "db-saas",
+  "enabled": true,
+  "displayName": "DB-as-a-SaaS Local Development",
+  "roles": {
+    "realm": [
+      {
+        "name": "platform-admin",
+        "description": "Platform administrator for local development"
+      }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "db-as-saas-api",
+      "name": "DB-as-a-SaaS API",
+      "enabled": true,
+      "bearerOnly": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false
+    },
+    {
+      "clientId": "db-as-saas-ui",
+      "name": "DB-as-a-SaaS UI",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:5173/*"],
+      "webOrigins": ["http://localhost:5173"],
+      "protocolMappers": [
+        {
+          "name": "db-as-saas-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "db-as-saas-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "platform-admin",
+      "enabled": true,
+      "email": "platform-admin@db-as-saas.local",
+      "emailVerified": true,
+      "realmRoles": ["platform-admin"]
+    },
+    {
+      "username": "tenant-owner",
+      "enabled": true,
+      "email": "tenant-owner@db-as-saas.local",
+      "emailVerified": true
+    }
+  ]
+}
