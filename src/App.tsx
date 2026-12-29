@@ -101,6 +101,10 @@ function App({ keycloak }: { keycloak: Keycloak }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [tenantCreated, setTenantCreated] = useState<{
+    name: string;
+    username: string;
+  } | null>(null);
 
   const [tenants, setTenants] = useState<TenantSummary[]>([]);
   const [tenantName, setTenantName] = useState("");
@@ -279,9 +283,10 @@ function App({ keycloak }: { keycloak: Keycloak }) {
           tenantAdminTemporaryPassword,
         }),
       });
-      setNotice(
-        `Created ${created.name}. Share the username and temporary password with the tenant administrator.`,
-      );
+      setTenantCreated({
+        name: created.name,
+        username: tenantAdminUsername,
+      });
       setTenantName("");
       setTenantAdminUsername("");
       setTenantAdminTemporaryPassword("");
@@ -430,13 +435,45 @@ function App({ keycloak }: { keycloak: Keycloak }) {
                 Retry
               </button>
             )}
-            {notice && (
-              <div className="message message-success" role="status">
-                {notice}
-              </div>
-            )}
           </div>
         )}
+        {notice && (
+          <div className="message message-success" role="status">
+            {notice}
+          </div>
+        )}
+        {tenantCreated && (
+          <div
+            aria-labelledby="tenant-created-title"
+            aria-modal="true"
+            className="modal-backdrop"
+            role="dialog"
+          >
+            <div className="modal-card">
+              <p className="eyebrow">Tenant onboarding</p>
+              <h2 id="tenant-created-title">Tenant created</h2>
+              <p>
+                <strong>{tenantCreated.name}</strong> was created successfully.
+              </p>
+              <p>
+                Tenant administrator username:{" "}
+                <strong>{tenantCreated.username}</strong>
+              </p>
+              <p>
+                Share the username and temporary password with the tenant
+                administrator manually.
+              </p>
+              <button
+                className="button button-primary"
+                onClick={() => setTenantCreated(null)}
+                type="button"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        )}
+
         {view === "admin" && isPlatformAdmin ? (
           <section>
             <div className="page-heading">
@@ -566,7 +603,16 @@ function App({ keycloak }: { keycloak: Keycloak }) {
               )}
             </div>
 
-            <div className="tenant-grid">
+            <div
+              className={`tenant-grid ${
+                tenant?.role === "tenant_admin" ||
+                tenant?.role === "team_lead"
+                  ? "has-side-panel"
+                  : tenant?.role === "team_member"
+                    ? "single-panel"
+                    : ""
+              }`}
+            >
               {tenant?.role === "tenant_admin" && (
                 <section className="panel form-panel">
                   <div className="panel-heading">
@@ -704,6 +750,11 @@ function App({ keycloak }: { keycloak: Keycloak }) {
                       <option value="16">Version 16</option>
                       <option value="17">Version 17</option>
                     </select>
+                    <small>
+                      {engineVersion === "16"
+                        ? "PostgreSQL 16: mature major release for established compatibility."
+                        : "PostgreSQL 17: newer major release with newer PostgreSQL features."}
+                    </small>
                   </label>
                   <label>
                     Pod size
@@ -715,6 +766,13 @@ function App({ keycloak }: { keycloak: Keycloak }) {
                       <option value="medium">Medium</option>
                       <option value="large">Large</option>
                     </select>
+                    <small>
+                      {nodeSize === "small"
+                        ? "Per pod, Kubernetes reserves 250m CPU (250 millicores = 0.25 CPU core) and 256Mi memory (256 mebibytes ≈ 268 MB). It may use up to 500m CPU (0.5 core) and 512Mi (≈537 MB)."
+                        : nodeSize === "medium"
+                          ? "Per pod, Kubernetes reserves 500m CPU (0.5 core) and 512Mi memory (≈537 MB). It may use up to 1 CPU core and 1Gi (1024Mi ≈ 1.074 GB)."
+                          : "Per pod, Kubernetes reserves 1 CPU core and 1Gi memory (1024Mi ≈ 1.074 GB). It may use up to 2 CPU cores and 2Gi (2048Mi ≈ 2.147 GB)."}
+                    </small>
                   </label>
                 </div>
                 <label>
@@ -740,7 +798,13 @@ function App({ keycloak }: { keycloak: Keycloak }) {
                     />
                     <span>
                       <strong>High availability</strong>
-                      <small>Three PostgreSQL pods; requires three eligible nodes.</small>
+                      <small>
+                        CloudNativePG creates three PostgreSQL instances: one
+                        primary and two streaming replicas. Writes go to the
+                        primary; replicas stay synchronized. If the primary fails,
+                        CloudNativePG automatically promotes a healthy replica.
+                        Requires three eligible Kubernetes nodes.
+                      </small>
                     </span>
                   </label>
                   <label className="radio-option">
@@ -752,7 +816,12 @@ function App({ keycloak }: { keycloak: Keycloak }) {
                     />
                     <span>
                       <strong>Single instance</strong>
-                      <small>One pod; no replica failover.</small>
+                      <small>
+                        CloudNativePG creates one PostgreSQL instance with no
+                        replicas. It is lower cost and suitable for development
+                        or non-critical workloads, but it has no automatic
+                        failover. A pod failure requires recovery/restart.
+                      </small>
                     </span>
                   </label>
                 </fieldset>

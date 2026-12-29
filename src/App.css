@@ -160,6 +160,11 @@ h3 {
   grid-template-columns: minmax(290px, 0.8fr) minmax(480px, 1.4fr);
 }
 
+.tenant-grid.has-side-panel .instance-panel,
+.tenant-grid.single-panel .instance-panel {
+  grid-column: 1 / -1;
+}
+
 .panel {
   background: #fff;
   border: 1px solid #e6e9ef;
@@ -559,6 +564,40 @@ small {
   color: #26734e;
 }
 
+.modal-backdrop {
+  align-items: center;
+  background: #16233a66;
+  display: flex;
+  inset: 0;
+  justify-content: center;
+  padding: 20px;
+  position: fixed;
+  z-index: 1000;
+}
+
+.modal-card {
+  background: #fff;
+  border-radius: 14px;
+  box-shadow: 0 18px 55px #16233a40;
+  max-width: 470px;
+  padding: 28px;
+  width: 100%;
+}
+
+.modal-card h2 {
+  margin: 0 0 16px;
+}
+
+.modal-card p {
+  color: #536178;
+  line-height: 1.55;
+}
+
+.modal-card .button {
+  margin-top: 10px;
+  width: 100%;
+}
+
 .footer {
   border-top: 1px solid #e6e9ef;
   color: #8a96a8;
@@ -577,7 +616,7 @@ small {
   text-align: center;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 820px) {
   .admin-grid,
   .tenant-grid {
     grid-template-columns: 1fr;
