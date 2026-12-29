@@ -12,12 +12,21 @@ interface TenantSummary {
   ownerEmail?: string | null;
   isActive?: boolean;
   createdAt?: string;
+  instanceCount: number;
+  databaseCount: number;
+  storageAllocatedBytes: number;
 }
 
 interface TenantIdentity {
   tenantId: string;
   tenantName: string;
   role: string;
+  teamId?: string | null;
+}
+
+interface TeamSummary {
+  id: string;
+  name: string;
 }
 
 interface DatabaseInstance {
@@ -72,19 +81,41 @@ function sleep(milliseconds: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes <= 0) {
+    return "0 B";
+  }
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  const unitIndex = Math.min(
+    Math.floor(Math.log(bytes) / Math.log(1024)),
+    units.length - 1,
+  );
+  const value = bytes / 1024 ** unitIndex;
+  return `${value.toFixed(unitIndex === 0 ? 0 : 1)} ${units[unitIndex]}`;
+}
+
 function App({ keycloak }: { keycloak: Keycloak }) {
   const isPlatformAdmin =
     keycloak.realmAccess?.roles?.includes("platform-admin") ?? false;
-  const [view, setView] = useState<View>(isPlatformAdmin ? "admin" : "tenant");
+  const [view] = useState<View>(isPlatformAdmin ? "admin" : "tenant");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
 
   const [tenants, setTenants] = useState<TenantSummary[]>([]);
   const [tenantName, setTenantName] = useState("");
-  const [ownerEmail, setOwnerEmail] = useState("");
+  const [tenantAdminUsername, setTenantAdminUsername] = useState("");
+  const [tenantAdminTemporaryPassword, setTenantAdminTemporaryPassword] =
+    useState("");
 
   const [tenant, setTenant] = useState<TenantIdentity | null>(null);
+  const [teams, setTeams] = useState<TeamSummary[]>([]);
+  const [teamName, setTeamName] = useState("");
+  const [selectedTeamId, setSelectedTeamId] = useState("");
+  const [teamLeadUsername, setTeamLeadUsername] = useState("");
+  const [teamLeadPassword, setTeamLeadPassword] = useState("");
+  const [teamMemberUsername, setTeamMemberUsername] = useState("");
+  const [teamMemberPassword, setTeamMemberPassword] = useState("");
   const [instances, setInstances] = useState<DatabaseInstance[]>([]);
   const [selectedInstanceId, setSelectedInstanceId] = useState("");
   const [databases, setDatabases] = useState<DatabaseInfo[]>([]);
@@ -121,6 +152,17 @@ function App({ keycloak }: { keycloak: Keycloak }) {
       const identity = await request<TenantIdentity>("/v1/me");
       const result = await request<DatabaseInstance[]>("/v1/instances");
       setTenant(identity);
+      if (identity.role === "tenant_admin") {
+        const teamResult = await request<TeamSummary[]>("/v1/teams");
+        setTeams(teamResult);
+        setSelectedTeamId((current) =>
+          teamResult.some((team) => team.id === current)
+            ? current
+            : (teamResult[0]?.id ?? ""),
+        );
+      } else {
+        setTeams([]);
+      }
       setInstances(result);
       setSelectedInstanceId((current) =>
         result.some((instance) => instance.instanceId === current)
@@ -134,6 +176,70 @@ function App({ keycloak }: { keycloak: Keycloak }) {
       setError(messageFromError(loadError));
     }
   }, [request]);
+
+  async function createTeam(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await request<TeamSummary>("/v1/admin/teams", {
+        method: "POST",
+        body: JSON.stringify({ teamName }),
+      });
+      setTeamName("");
+      const result = await request<TeamSummary[]>("/v1/teams");
+      setTeams(result);
+      setSelectedTeamId(result[0]?.id ?? "");
+    } catch (createError) {
+      setError(messageFromError(createError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createTeamLead(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await request(`/v1/admin/teams/${encodeURIComponent(selectedTeamId)}/leads`, {
+        method: "POST",
+        body: JSON.stringify({
+          username: teamLeadUsername,
+          temporaryPassword: teamLeadPassword,
+        }),
+      });
+      setTeamLeadUsername("");
+      setTeamLeadPassword("");
+      setNotice("Team lead account created. Share the username and temporary password manually.");
+    } catch (createError) {
+      setError(messageFromError(createError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createTeamMember(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await request(`/v1/teams/${encodeURIComponent(tenant?.teamId ?? "")}/members`, {
+        method: "POST",
+        body: JSON.stringify({
+          username: teamMemberUsername,
+          temporaryPassword: teamMemberPassword,
+        }),
+      });
+      setTeamMemberUsername("");
+      setTeamMemberPassword("");
+      setNotice("Team member account created. Share the username and temporary password manually.");
+    } catch (createError) {
+      setError(messageFromError(createError));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (view === "admin" && isPlatformAdmin) {
@@ -167,13 +273,18 @@ function App({ keycloak }: { keycloak: Keycloak }) {
     try {
       const created = await request<TenantSummary>("/v1/admin/tenants", {
         method: "POST",
-        body: JSON.stringify({ tenantName, ownerEmail }),
+        body: JSON.stringify({
+          tenantName,
+          tenantAdminUsername,
+          tenantAdminTemporaryPassword,
+        }),
       });
       setNotice(
-        `Created ${created.name}. The owner can sign in with the verified Keycloak email ${created.ownerEmail ?? ownerEmail}.`,
+        `Created ${created.name}. Share the username and temporary password with the tenant administrator.`,
       );
       setTenantName("");
-      setOwnerEmail("");
+      setTenantAdminUsername("");
+      setTenantAdminTemporaryPassword("");
       await loadTenants();
     } catch (createError) {
       setError(messageFromError(createError));
@@ -213,6 +324,8 @@ function App({ keycloak }: { keycloak: Keycloak }) {
           engineVersion,
           nodeSize,
           availabilityMode,
+          teamId:
+            tenant?.role === "tenant_admin" ? selectedTeamId : undefined,
         }),
       });
       setNotice(`Provisioning ${created.name}. Waiting for the operation…`);
@@ -295,24 +408,6 @@ function App({ keycloak }: { keycloak: Keycloak }) {
           <span>DB-as-a-SaaS</span>
         </a>
         <div className="topbar-actions">
-          {isPlatformAdmin && (
-            <nav className="view-switch" aria-label="Workspace">
-              <button
-                className={view === "admin" ? "active" : ""}
-                onClick={() => setView("admin")}
-                type="button"
-              >
-                Platform admin
-              </button>
-              <button
-                className={view === "tenant" ? "active" : ""}
-                onClick={() => setView("tenant")}
-                type="button"
-              >
-                Tenant workspace
-              </button>
-            </nav>
-          )}
           <span className="user-email">
             {keycloak.tokenParsed?.email ?? keycloak.tokenParsed?.preferred_username}
           </span>
@@ -335,23 +430,21 @@ function App({ keycloak }: { keycloak: Keycloak }) {
                 Retry
               </button>
             )}
+            {notice && (
+              <div className="message message-success" role="status">
+                {notice}
+              </div>
+            )}
           </div>
         )}
-        {notice && (
-          <div className="message message-success" role="status">
-            {notice}
-          </div>
-        )}
-
         {view === "admin" && isPlatformAdmin ? (
           <section>
             <div className="page-heading">
               <div>
                 <p className="eyebrow">Platform</p>
-                <h1>Tenant administration</h1>
+                <h1>Tenant metrics</h1>
                 <p className="subheading">
-                  Create a tenant and assign its first owner using a verified
-                  Keycloak email.
+                  Tenant names and current resource usage across the platform.
                 </p>
               </div>
             </div>
@@ -360,7 +453,7 @@ function App({ keycloak }: { keycloak: Keycloak }) {
               <form className="panel form-panel" onSubmit={createTenant}>
                 <div className="panel-heading">
                   <div>
-                    <p className="eyebrow">New tenant</p>
+                    <p className="eyebrow">Tenant onboarding</p>
                     <h2>Create a tenant</h2>
                   </div>
                 </div>
@@ -375,17 +468,33 @@ function App({ keycloak }: { keycloak: Keycloak }) {
                   />
                 </label>
                 <label>
-                  Existing Keycloak user's email
+                  Tenant administrator username
                   <input
-                    autoComplete="email"
-                    onChange={(event) => setOwnerEmail(event.target.value)}
+                    autoComplete="username"
+                    onChange={(event) =>
+                      setTenantAdminUsername(event.target.value)
+                    }
                     required
-                    type="email"
-                    value={ownerEmail}
+                    value={tenantAdminUsername}
                   />
                   <small>
-                    The user must sign in with this verified email to claim
-                    tenant access.
+                    A new Keycloak user will be created for this tenant.
+                  </small>
+                </label>
+                <label>
+                  Temporary password
+                  <input
+                    autoComplete="new-password"
+                    minLength={8}
+                    onChange={(event) =>
+                      setTenantAdminTemporaryPassword(event.target.value)
+                    }
+                    required
+                    type="password"
+                    value={tenantAdminTemporaryPassword}
+                  />
+                  <small>
+                    Share this manually. The user must change it on first login.
                   </small>
                 </label>
                 <button className="button button-primary" disabled={busy}>
@@ -401,7 +510,6 @@ function App({ keycloak }: { keycloak: Keycloak }) {
                   </div>
                   <button
                     className="button button-quiet"
-                    disabled={busy}
                     onClick={() =>
                       void loadTenants().catch((loadError: unknown) =>
                         setError(messageFromError(loadError)),
@@ -420,9 +528,19 @@ function App({ keycloak }: { keycloak: Keycloak }) {
                       <article className="tenant-row" key={item.id}>
                         <div>
                           <strong>{item.name}</strong>
-                          <span>{item.ownerEmail ?? "No owner assigned"}</span>
+                          <span>
+                            {item.instanceCount} instance
+                            {item.instanceCount === 1 ? "" : "s"} ·{" "}
+                            {item.databaseCount} database
+                            {item.databaseCount === 1 ? "" : "s"}
+                          </span>
                         </div>
-                        <code>{item.namespace}</code>
+                        <div className="tenant-metrics">
+                          <strong>
+                            {formatBytes(item.storageAllocatedBytes)}
+                          </strong>
+                          <span>Storage allocated</span>
+                        </div>
                       </article>
                     ))}
                   </div>
@@ -449,6 +567,111 @@ function App({ keycloak }: { keycloak: Keycloak }) {
             </div>
 
             <div className="tenant-grid">
+              {tenant?.role === "tenant_admin" && (
+                <section className="panel form-panel">
+                  <div className="panel-heading">
+                    <div>
+                      <p className="eyebrow">Teams</p>
+                      <h2>Team administration</h2>
+                    </div>
+                  </div>
+                  <form onSubmit={createTeam}>
+                    <label>
+                      New team name
+                      <input
+                        onChange={(event) => setTeamName(event.target.value)}
+                        required
+                        value={teamName}
+                      />
+                    </label>
+                    <button className="button button-primary" disabled={busy}>
+                      Create team
+                    </button>
+                  </form>
+                  <label>
+                    Team
+                    <select
+                      onChange={(event) => setSelectedTeamId(event.target.value)}
+                      value={selectedTeamId}
+                    >
+                      {teams.map((team) => (
+                        <option key={team.id} value={team.id}>
+                          {team.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <form onSubmit={createTeamLead}>
+                    <label>
+                      Team lead username
+                      <input
+                        autoComplete="username"
+                        onChange={(event) =>
+                          setTeamLeadUsername(event.target.value)
+                        }
+                        required
+                        value={teamLeadUsername}
+                      />
+                    </label>
+                    <label>
+                      Temporary password
+                      <input
+                        autoComplete="new-password"
+                        minLength={8}
+                        onChange={(event) =>
+                          setTeamLeadPassword(event.target.value)
+                        }
+                        required
+                        type="password"
+                        value={teamLeadPassword}
+                      />
+                    </label>
+                    <button className="button button-primary" disabled={busy || !selectedTeamId}>
+                      Create team lead
+                    </button>
+                  </form>
+                </section>
+              )}
+              {tenant?.role === "team_lead" && (
+                <section className="panel form-panel">
+                  <div className="panel-heading">
+                    <div>
+                      <p className="eyebrow">Team users</p>
+                      <h2>Create team member</h2>
+                    </div>
+                  </div>
+                  <form onSubmit={createTeamMember}>
+                    <label>
+                      Username
+                      <input
+                        autoComplete="username"
+                        onChange={(event) =>
+                          setTeamMemberUsername(event.target.value)
+                        }
+                        required
+                        value={teamMemberUsername}
+                      />
+                    </label>
+                    <label>
+                      Temporary password
+                      <input
+                        autoComplete="new-password"
+                        minLength={8}
+                        onChange={(event) =>
+                          setTeamMemberPassword(event.target.value)
+                        }
+                        required
+                        type="password"
+                        value={teamMemberPassword}
+                      />
+                    </label>
+                    <button className="button button-primary" disabled={busy}>
+                      Create team member
+                    </button>
+                  </form>
+                </section>
+              )}
+              {tenant?.role !== "team_member" && (
               <form className="panel form-panel" onSubmit={createInstance}>
                 <div className="panel-heading">
                   <div>
@@ -540,6 +763,7 @@ function App({ keycloak }: { keycloak: Keycloak }) {
                   {busy ? "Provisioning…" : "Create instance"}
                 </button>
               </form>
+              )}
 
               <section className="panel instance-panel">
                 <div className="panel-heading">

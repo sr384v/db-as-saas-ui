@@ -359,6 +359,11 @@ small {
   font-size: 11px;
 }
 
+.tenant-metrics {
+  align-items: flex-end;
+  text-align: right;
+}
+
 .tenant-row code {
   overflow-wrap: anywhere;
   text-align: right;
